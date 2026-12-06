@@ -1,0 +1,306 @@
+# Merge these mappings into scripts.yaml and reload scripts. Change topic and URLs.
+# Native Android TTS; no wake by default.
+kiosk_speak:
+  alias: 'Kiosk - Speak'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"speak","data":{"text":"Hello from Home Assistant"}}'
+        qos: 0
+        retain: false
+
+# Append to current speech.
+kiosk_speak_queue:
+  alias: 'Kiosk - Queue speech'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"speak","data":{"text":"Next message","queue":true}}'
+        qos: 0
+        retain: false
+
+# Existing sibling HA view; no full document reload.
+kiosk_navigate:
+  alias: 'Kiosk - Switch dashboard view'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"navigate","data":{"path":"./cameras"},"wakeScreen":true}'
+        qos: 0
+        retain: false
+
+# Replace with your own URL.
+kiosk_go_to_url:
+  alias: 'Kiosk - Open URL'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"go_to_url","data":{"url":"http://homeassistant.local:8123/lovelace/home"},"wakeScreen":true}'
+        qos: 0
+        retain: false
+
+# Configured home page.
+kiosk_go_home:
+  alias: 'Kiosk - Home'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"go_home","wakeScreen":true}'
+        qos: 0
+        retain: false
+
+# History back.
+kiosk_go_back:
+  alias: 'Kiosk - Back'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"go_back"}'
+        qos: 0
+        retain: false
+
+# History forward.
+kiosk_go_forward:
+  alias: 'Kiosk - Forward'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"go_forward"}'
+        qos: 0
+        retain: false
+
+# Reload page.
+kiosk_refresh:
+  alias: 'Kiosk - Refresh'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"refresh"}'
+        qos: 0
+        retain: false
+
+# Configured search engine.
+kiosk_search:
+  alias: 'Kiosk - Search'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"search","data":{"query":"Home Assistant documentation"}}'
+        qos: 0
+        retain: false
+
+# Toast and wake.
+kiosk_toast:
+  alias: 'Kiosk - Toast'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"toast","data":{"message":"Someone is at the door"},"wakeScreen":true}'
+        qos: 0
+        retain: false
+
+# No visible toast; foreground service required.
+kiosk_wake:
+  alias: 'Kiosk - Wake only'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"toast","data":{"message":""},"interact":false,"wakeScreen":true}'
+        qos: 0
+        retain: false
+
+# Requires notification permission and app notification setting.
+kiosk_notify:
+  alias: 'Kiosk - Notification'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"notify","data":{"contentTitle":"Home Assistant","contentText":"Washing finished","timeout":5000}}'
+        qos: 0
+        retain: false
+
+# 0–100 percent, rounded to Android volume steps.
+kiosk_set_volume:
+  alias: 'Kiosk - Media volume'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"set_volume","data":{"volume":40},"interact":false}'
+        qos: 0
+        retain: false
+
+# Half page.
+kiosk_page_up:
+  alias: 'Kiosk - Scroll up'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"page_up"}'
+        qos: 0
+        retain: false
+
+# Half page.
+kiosk_page_down:
+  alias: 'Kiosk - Scroll down'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"page_down"}'
+        qos: 0
+        retain: false
+
+# Absolute scroll.
+kiosk_page_top:
+  alias: 'Kiosk - Scroll to top'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"page_up","data":{"absolute":true}}'
+        qos: 0
+        retain: false
+
+# Absolute scroll.
+kiosk_page_bottom:
+  alias: 'Kiosk - Scroll to bottom'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"page_down","data":{"absolute":true}}'
+        qos: 0
+        retain: false
+
+# Clear WebView cache.
+kiosk_clear_cache:
+  alias: 'Kiosk - Clear cache'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"clear_cache"}'
+        qos: 0
+        retain: false
+
+# Remove navigation history.
+kiosk_clear_history:
+  alias: 'Kiosk - Clear history'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"clear_history"}'
+        qos: 0
+        retain: false
+
+# Screen pinning may require local confirmation.
+kiosk_lock:
+  alias: 'Kiosk - Lock kiosk'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"lock"}'
+        qos: 0
+        retain: false
+
+# Exit lock task or pinning.
+kiosk_unlock:
+  alias: 'Kiosk - Unlock kiosk'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"unlock"}'
+        qos: 0
+        retain: false
+
+# Requires device owner or Dhizuku; enable foreground service to keep MQTT connected.
+kiosk_lock_device:
+  alias: 'Kiosk - Screen off'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"lock_device"}'
+        qos: 0
+        retain: false
+
+# Reconnect MQTT.
+kiosk_reconnect:
+  alias: 'Kiosk - Reconnect'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"reconnect","interact":false}'
+        qos: 0
+        retain: false
+
+# Subject to foreground, device-owner and lock-task restrictions.
+kiosk_launch_package:
+  alias: 'Kiosk - Launch app'
+  mode: single
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"launch_package","data":{"packageName":"com.android.settings"},"wakeScreen":true}'
+        qos: 0
+        retain: false
+
+kiosk_say:
+  alias: Kiosk - Speak custom text
+  mode: queued
+  max: 10
+  fields:
+    message:
+      description: Text to speak
+      required: true
+      selector:
+        text:
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{{ {"command": "speak", "data": {"text": message}} | to_json }}'
+        qos: 0
+        retain: false

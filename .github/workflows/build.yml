@@ -1,0 +1,82 @@
+name: Build community kiosk
+on:
+  push:
+    branches: [main]
+    paths:
+      - apply_webview_kiosk_tts.py
+      - .github/workflows/build.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: community
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nktnet1/webview-kiosk
+          ref: e2268757c0131f94fd42ce508cc4fc17957a86d9
+          path: upstream
+          persist-credentials: false
+      - name: Apply pinned patch
+        run: |
+          python3 community/apply_webview_kiosk_tts.py upstream --check
+          python3 community/apply_webview_kiosk_tts.py upstream
+          cp community/NOTICE upstream/COMMUNITY-NOTICE
+          cp community/README.md upstream/COMMUNITY-README.md
+          tar --exclude='upstream/.git' --exclude='community/.git' -czf community-corresponding-source.tar.gz upstream community
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install required SDK
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | head -n 1)
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build debug APK
+        working-directory: upstream
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon
+      - name: Collect APK and corresponding source
+        run: |
+          mkdir release-files
+          cp upstream/app/build/outputs/apk/debug/*.apk release-files/
+          cp community-corresponding-source.tar.gz release-files/
+          cd release-files
+          sha256sum *.apk *.tar.gz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-community
+          path: release-files/
+          if-no-files-found: error
+  release:
+    if: github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kiosk-community
+          path: release-files
+      - name: Publish experimental release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd release-files
+          tag="community-${GITHUB_SHA:0:12}"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists"
+            exit 0
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title "Webview Kiosk MQTT TTS & Navigation ($tag)" --notes "Experimental independently built debug APK. AGPL-3.0-or-later. Corresponding source and SHA-256 checksums included. Debug signing may change; back up settings before reinstalling." *.apk *.tar.gz SHA256SUMS.txt

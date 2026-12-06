@@ -1,0 +1,58 @@
+# Merge into automations.yaml or paste one mapping into the UI without its leading dash. Replace entities, paths and topics.
+- id: kiosk_motion_example
+  alias: 'Kiosk - Show cameras when motion detected'
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.example_motion
+      to: "on"
+  actions:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"navigate","data":{"path":"./cameras"},"wakeScreen":true}'
+        qos: 0
+        retain: false
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"speak","data":{"text":"Motion detected"}}'
+        qos: 0
+        retain: false
+  mode: restart
+
+- id: kiosk_return_example
+  alias: 'Kiosk - Return to home when motion clears'
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.example_motion
+      to: "off"
+      for: "00:00:30"
+  actions:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"navigate","data":{"path":"./home"},"wakeScreen":false}'
+        qos: 0
+        retain: false
+  mode: restart
+
+- id: kiosk_doorbell_example
+  alias: 'Kiosk - Announce doorbell'
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.example_doorbell
+      to: "on"
+  actions:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"toast","data":{"message":"Someone is at the door"},"wakeScreen":true}'
+        qos: 0
+        retain: false
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{"command":"speak","data":{"text":"Someone is at the door"}}'
+        qos: 0
+        retain: false
+  mode: restart
