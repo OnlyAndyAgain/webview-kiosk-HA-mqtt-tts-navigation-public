@@ -12,6 +12,20 @@ An unofficial community build of [Webview Kiosk](https://github.com/nktnet1/webv
 ## Added features
 **speak** invokes Android native TTS rather than downloading an HA-generated audio file. Queue or interrupt speech. **navigate** changes sibling views within the current HA dashboard using HA's existing navigation handlers, without reloading the document. Existing URL filtering remains active. No full-page fallback if HA fails to intercept. Use go_to_url for a different dashboard or site.
 
+## Battery life: CCTV and video views
+
+Live camera streams and video cards can continue using network and decoding resources while a dashboard view is left open, potentially even after the screen is switched off. In testing on an Android wrist terminal, the device cooled noticeably after returning it to a lightweight navigation view. The battery savings have not yet been quantified.
+
+For battery-powered devices, use a Home Assistant automation with a single 30-second inactivity timeout:
+
+- Restart the timer when a video view is selected manually or by Home Assistant.
+- Respect genuine screen interaction: postpone the return until 30 seconds after the last interaction. The kiosk MQTT `get_status` response includes `lastInteractionTime` (Unix milliseconds); URL changes can be detected using `url_changed` events. Remote navigation can count as interaction using `interact: true`.
+- Automatic scrolling alone should not restart the inactivity timer; optionally restart it when a new recording is ready for review.
+- On expiry, navigate back to a lightweight menu view in the same dashboard using `navigate`, without waking the screen or counting the return as interaction (`wakeScreen: false`, `interact: false`). Let the normal Android screen timeout (15 seconds in the test setup) take over.
+- Cancel the timer when the menu is active; leave non-video views alone if appropriate.
+
+This is an optional Home Assistant-side power-saving strategy, not an automatic feature of the APK. Dashboard paths, MQTT topics and automation logic must be adapted to each installation. Actual savings depend on the device, dashboard and camera cards.
+
 ## Build from source
 Pinned upstream: v0.26.26, commit e2268757c0131f94fd42ce508cc4fc17957a86d9. Requires Python 3, JDK 21, Android SDK platform platforms;android-37.0 and upstream Gradle dependencies. Clone this repository (or download its source), then from its root:
 
