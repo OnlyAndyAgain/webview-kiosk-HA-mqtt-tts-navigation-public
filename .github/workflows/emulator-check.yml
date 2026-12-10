@@ -1,0 +1,161 @@
+name: Public kiosk emulator check
+on:
+  push:
+    branches: [emulator-check]
+    paths: ['.github/workflows/emulator-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: community
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: nktnet1/webview-kiosk
+          ref: e2268757c0131f94fd42ce508cc4fc17957a86d9
+          path: upstream
+          persist-credentials: false
+      - name: Apply unchanged community patch
+        run: |
+          python3 community/apply_webview_kiosk_tts.py upstream --check
+          python3 community/apply_webview_kiosk_tts.py upstream
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Install compile SDK
+        run: |
+          SDKMANAGER=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | head -n 1)
+          test -n "$SDKMANAGER"
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platforms;android-37.0"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build public debug APK
+        working-directory: upstream
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --stacktrace --no-daemon
+      - name: Enable hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare emulator smoke script
+        run: |
+          mkdir -p diagnostics
+          cat > smoke.sh <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          pkg=uk.nktnet.webviewkiosk.community.debug
+          component="$pkg/uk.nktnet.webviewkiosk.MainActivity"
+          trap 'adb logcat -d -v threadtime > diagnostics/logcat.txt || true; adb logcat -b crash -d > diagnostics/crash.txt || true; adb shell dumpsys activity activities > diagnostics/activities.txt || true; adb exec-out screencap -p > diagnostics/final-screen.png || true' EXIT
+          adb shell input keyevent 82
+          adb logcat -c
+          adb install -g upstream/app/build/outputs/apk/debug/*.apk
+          adb shell am start -W -n "$component" | tee diagnostics/launch.txt
+          grep -q 'Status: ok' diagnostics/launch.txt
+          sleep 15
+          adb shell pidof "$pkg"
+          adb exec-out screencap -p > diagnostics/first-launch.png
+          adb shell input keyevent KEYCODE_HOME
+          sleep 5
+          adb shell am start -W -n "$component" | tee diagnostics/resume.txt
+          grep -q 'Status: ok' diagnostics/resume.txt
+          sleep 10
+          adb shell pidof "$pkg"
+          adb shell input keyevent KEYCODE_SLEEP
+          sleep 5
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell input keyevent 82
+          adb shell am start -W -n "$component" | tee diagnostics/wake.txt
+          grep -q 'Status: ok' diagnostics/wake.txt
+          sleep 10
+          adb shell pidof "$pkg"
+          adb shell am force-stop "$pkg"
+          adb shell am start -W -n "$component" | tee diagnostics/restart.txt
+          grep -q 'Status: ok' diagnostics/restart.txt
+          sleep 15
+          adb shell pidof "$pkg"
+          adb logcat -d -b crash > diagnostics/crash.txt
+          adb logcat -d -v threadtime > diagnostics/logcat.txt
+          if grep -Fq "$pkg" diagnostics/crash.txt; then
+            echo "App crash detected"
+            exit 1
+          fi
+          if grep -E 'ANR in uk\.nktnet\.webviewkiosk\.community\.debug([[:space:]:]|$)' diagnostics/logcat.txt; then
+            echo "App ANR detected"
+            exit 1
+          fi
+          echo "Install, launch, background/resume, sleep/wake and restart passed"
+          EOF
+      - name: Android 15 emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          script: bash smoke.sh
+      - name: Add test-only checks for community command parsing
+        if: ${{ !cancelled() }}
+        run: |
+          cat > upstream/app/src/test/java/uk/nktnet/webviewkiosk/config/remote/inbound/CommunityCommandTest.kt <<'EOF'
+          package uk.nktnet.webviewkiosk.config.remote.inbound
+          import kotlinx.serialization.SerializationException
+          import org.junit.Assert.*
+          import org.junit.Test
+          class CommunityCommandTest {
+              @Test fun speakDefaults() {
+                  val cmd = InboundCommandJsonParser.decodeFromString<InboundCommandMessage>(
+                      """{"command":"speak","data":{"text":"hello"}}"""
+                  ) as InboundSpeakCommand
+                  assertEquals("hello", cmd.data.text)
+                  assertFalse(cmd.data.queue)
+                  assertFalse(cmd.interact)
+                  assertFalse(cmd.wakeScreen)
+              }
+              @Test fun speakQueueAndTargeting() {
+                  val cmd = InboundCommandJsonParser.decodeFromString<InboundCommandMessage>(
+                      """{"command":"speak","targetInstances":["one"],"data":{"text":"hello","queue":true}}"""
+                  ) as InboundSpeakCommand
+                  assertTrue(cmd.data.queue)
+                  assertEquals(setOf("one"), cmd.targetInstances)
+              }
+              @Test fun navigateDefaults() {
+                  val cmd = InboundCommandJsonParser.decodeFromString<InboundCommandMessage>(
+                      """{"command":"navigate","data":{"path":"./person"}}"""
+                  ) as InboundNavigateCommand
+                  assertEquals("./person", cmd.data.path)
+                  assertTrue(cmd.interact)
+                  assertFalse(cmd.wakeScreen)
+              }
+              @Test fun malformedCommands() {
+                  for (payload in listOf("""{"command":"speak","data":{}}""", """{"command":"navigate","data":{}}""")) {
+                      assertThrows(SerializationException::class.java) {
+                          InboundCommandJsonParser.decodeFromString<InboundCommandMessage>(payload)
+                      }
+                  }
+              }
+          }
+          EOF
+      - name: Community command and upstream unit tests
+        if: ${{ !cancelled() }}
+        working-directory: upstream
+        run: ./gradlew :adblock:test :app:testDebugUnitTest --stacktrace --no-daemon
+      - name: Upload diagnostic logs and reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-emulator-diagnostics
+          path: |
+            diagnostics/
+            upstream/app/build/test-results/
+            upstream/adblock/build/test-results/
+          if-no-files-found: warn
