@@ -14,6 +14,9 @@ MANAGER = Path("app/src/main/java/uk/nktnet/webviewkiosk/managers/NativeTtsManag
 GRADLE = Path("app/build.gradle.kts")
 SCREEN = Path("app/src/main/java/uk/nktnet/webviewkiosk/ui/screens/WebviewScreen.kt")
 
+DISCOVERY = Path("app/src/main/java/uk/nktnet/webviewkiosk/config/mqtt/HomeAssistantDiscovery.kt")
+CATALOG_TEST = Path("app/src/test/java/uk/nktnet/webviewkiosk/config/mqtt/HomeAssistantCatalogTest.kt")
+
 MODEL_ADDITION = '''@Serializable
 @SerialName("speak")
 data class InboundSpeakCommand(
@@ -205,7 +208,7 @@ def replace_once(source: str, marker: str, replacement: str, path: Path) -> str:
     return source.replace(marker, replacement, 1)
 
 def patch(root: Path, check_only: bool) -> None:
-    paths = (MODEL, HANDLER, GRADLE, SCREEN)
+    paths = (MODEL, HANDLER, GRADLE, SCREEN, DISCOVERY, CATALOG_TEST)
     for path in paths:
         if not (root / path).is_file():
             raise FileNotFoundError(root / path)
@@ -271,6 +274,21 @@ def patch(root: Path, check_only: bool) -> None:
         'applicationId = "uk.nktnet.webviewkiosk"',
         'applicationId = "uk.nktnet.webviewkiosk.community"',
         GRADLE,
+    )
+
+    # Register the two new wire commands in Home Assistant MQTT discovery.
+    dst[DISCOVERY] = replace_once(
+        src[DISCOVERY],
+        "                Triple(\"go_to_url\", \"Go to URL\", \"url\"),\n",
+        "                Triple(\"go_to_url\", \"Go to URL\", \"url\"),\n                Triple(\"speak\", \"Speak\", \"text\"),\n                Triple(\"navigate\", \"Navigate dashboard view\", \"path\"),\n",
+        DISCOVERY,
+    )
+    # Preserve complete catalogue coverage and verify both new command templates.
+    dst[CATALOG_TEST] = replace_once(
+        src[CATALOG_TEST],
+        "        assertEquals(18, commandNames.size)\n",
+        "        assertEquals(20, commandNames.size)\n        for ((command, field) in listOf(\"speak\" to \"text\", \"navigate\" to \"path\")) {\n            val entity = components.getValue(command).jsonObject\n            assertEquals(\"text\", entity.getValue(\"platform\").jsonPrimitive.content)\n            assertEquals(discovery.commandTopic, entity.getValue(\"command_topic\").jsonPrimitive.content)\n            assertEquals(\"false\", entity.getValue(\"retain\").jsonPrimitive.content)\n            assertEquals(\n                \"{{ {\\\"command\\\":\\\"$command\\\",\\\"targetInstances\\\":[\\\"instance-a\\\"],\\\"data\\\":{\\\"$field\\\":value}} | tojson }}\",\n                entity.getValue(\"command_template\").jsonPrimitive.content,\n            )\n        }\n",
+        CATALOG_TEST,
     )
 
     if check_only:

@@ -41,6 +41,21 @@ jobs:
           yes | "$SDKMANAGER" --licenses >/dev/null || true
           "$SDKMANAGER" --install "platforms;android-37.0"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Run Android and MQTT discovery unit tests
+        working-directory: upstream
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :adblock:test :app:testDebugUnitTest --stacktrace --no-daemon
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kiosk-unit-test-results
+          path: |
+            upstream/app/build/test-results/
+            upstream/adblock/build/test-results/
+          if-no-files-found: ignore
+
       - name: Build debug APK
         working-directory: upstream
         run: |
