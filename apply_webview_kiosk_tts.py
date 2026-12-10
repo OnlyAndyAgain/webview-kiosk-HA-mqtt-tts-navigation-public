@@ -17,6 +17,8 @@ SCREEN = Path("app/src/main/java/uk/nktnet/webviewkiosk/ui/screens/WebviewScreen
 DISCOVERY = Path("app/src/main/java/uk/nktnet/webviewkiosk/config/mqtt/HomeAssistantDiscovery.kt")
 CATALOG_TEST = Path("app/src/test/java/uk/nktnet/webviewkiosk/config/mqtt/HomeAssistantCatalogTest.kt")
 
+DISCOVERY_TEST = Path("app/src/test/java/uk/nktnet/webviewkiosk/config/mqtt/HomeAssistantDiscoveryTest.kt")
+
 MODEL_ADDITION = '''@Serializable
 @SerialName("speak")
 data class InboundSpeakCommand(
@@ -208,7 +210,7 @@ def replace_once(source: str, marker: str, replacement: str, path: Path) -> str:
     return source.replace(marker, replacement, 1)
 
 def patch(root: Path, check_only: bool) -> None:
-    paths = (MODEL, HANDLER, GRADLE, SCREEN, DISCOVERY, CATALOG_TEST)
+    paths = (MODEL, HANDLER, GRADLE, SCREEN, DISCOVERY, CATALOG_TEST, DISCOVERY_TEST)
     for path in paths:
         if not (root / path).is_file():
             raise FileNotFoundError(root / path)
@@ -289,6 +291,20 @@ def patch(root: Path, check_only: bool) -> None:
         "        assertEquals(18, commandNames.size)\n",
         "        assertEquals(20, commandNames.size)\n        for ((command, field) in listOf(\"speak\" to \"text\", \"navigate\" to \"path\")) {\n            val entity = components.getValue(command).jsonObject\n            assertEquals(\"text\", entity.getValue(\"platform\").jsonPrimitive.content)\n            assertEquals(discovery.commandTopic, entity.getValue(\"command_topic\").jsonPrimitive.content)\n            assertEquals(\"false\", entity.getValue(\"retain\").jsonPrimitive.content)\n            assertEquals(\n                \"{{ {\\\"command\\\":\\\"$command\\\",\\\"targetInstances\\\":[\\\"instance-a\\\"],\\\"data\\\":{\\\"$field\\\":value}} | tojson }}\",\n                entity.getValue(\"command_template\").jsonPrimitive.content,\n            )\n        }\n",
         CATALOG_TEST,
+    )
+
+    # Two additional discovery entities must retain unique IDs and safe envelopes.
+    dst[DISCOVERY_TEST] = replace_once(
+        src[DISCOVERY_TEST],
+        "        assertEquals(38, components.size)\n",
+        "        assertEquals(40, components.size)\n",
+        DISCOVERY_TEST,
+    )
+    dst[DISCOVERY_TEST] = replace_once(
+        dst[DISCOVERY_TEST],
+        "                Triple(\"notification_message\", \"notify\", \"contentText\"),\n",
+        "                Triple(\"notification_message\", \"notify\", \"contentText\"),\n                Triple(\"speak\", \"speak\", \"text\"),\n                Triple(\"navigate\", \"navigate\", \"path\"),\n",
+        DISCOVERY_TEST,
     )
 
     if check_only:
