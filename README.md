@@ -45,3 +45,7 @@ Original Webview Kiosk by nktnet1 and contributors. Independent modification, no
 
 ## Support
 Shared as-is without warranty. This is not a supported project; the maintainer does not undertake to respond to support requests, feature requests or pull requests. You are welcome to maintain your own copy.
+
+## Build requests
+
+Ordinary code commits do not request APK builds. Only dispatch the build workflow or change `.github/requests/build.txt` on main when the owner explicitly requests a build. Any future emulator job must be explicitly requested and consume the existing APK artifact rather than compile a second APK.

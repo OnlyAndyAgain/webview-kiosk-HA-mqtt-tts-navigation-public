@@ -3,8 +3,7 @@ on:
   push:
     branches: [main]
     paths:
-      - apply_webview_kiosk_tts.py
-      - .github/workflows/build.yml
+      - '.github/requests/build.txt'
   workflow_dispatch:
 permissions:
   contents: read
