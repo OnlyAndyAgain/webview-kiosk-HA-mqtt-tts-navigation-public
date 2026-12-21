@@ -171,6 +171,28 @@ data:
   retain: false
 ```
 
+## TTS volume
+
+Set the native speech output gain without changing Android's media volume or any other system audio stream.
+
+```yaml
+action: mqtt.publish
+data:
+  topic: kiosk/hallway/command
+  payload: '{"command":"set_tts_volume","data":{"volume":40}}'
+  qos: 0
+  retain: false
+```
+
+- Integer percentage: 0 = silent, 100 = original TTS level. Values outside 0–100 are clamped.
+- Defaults to 100 and persists across app/device restarts.
+- Applies to new utterances submitted to the Android TTS engine; it does not alter speech already submitted or currently playing.
+- Does not wake the screen or count as user interaction by default.
+- Android's media volume still limits the available output. Use the separate `set_volume` command only if you intend to change Android media volume.
+- When HA MQTT discovery is enabled, use the **TTS volume** slider; the device state and `get_status` response include `ttsVolumePercentage`.
+
+For different announcement levels, send `set_tts_volume` before each `speak` command. This level remains active until changed again; use a queued script to keep command pairs together.
+
 ## Scroll up
 
 Half page.

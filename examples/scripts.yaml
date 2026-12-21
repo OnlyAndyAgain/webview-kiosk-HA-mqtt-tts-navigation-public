@@ -155,6 +155,29 @@ kiosk_set_volume:
         qos: 0
         retain: false
 
+# Native TTS volume only; does not modify Android media/system volume.
+kiosk_set_tts_volume:
+  alias: 'Kiosk - TTS volume'
+  mode: single
+  fields:
+    volume:
+      description: Speech gain percentage
+      default: 100
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: '%'
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{{ {"command": "set_tts_volume", "data": {"volume": [[volume | default(100) | int(100), 0] | max, 100] | min}} | to_json }}'
+        qos: 0
+        retain: false
+
 # Half page.
 kiosk_page_up:
   alias: 'Kiosk - Scroll up'
@@ -304,3 +327,42 @@ kiosk_say:
         payload: '{{ {"command": "speak", "data": {"text": message}} | to_json }}'
         qos: 0
         retain: false
+
+# Keep each volume-and-speech pair together when several automations use TTS.
+kiosk_say_at_volume:
+  alias: Kiosk - Speak custom text at selected TTS volume
+  mode: queued
+  max: 20
+  fields:
+    message:
+      description: Text to speak
+      required: true
+      selector:
+        text: {}
+    volume:
+      description: Speech gain percentage
+      default: 100
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: slider
+          unit_of_measurement: '%'
+  sequence:
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{{ {"command": "set_tts_volume", "data": {"volume": [[volume | default(100) | int(100), 0] | max, 100] | min}} | to_json }}'
+        qos: 0
+        retain: false
+    - delay:
+        milliseconds: 100
+    - action: mqtt.publish
+      data:
+        topic: kiosk/hallway/command
+        payload: '{{ {"command": "speak", "data": {"text": message | string, "queue": true}} | to_json }}'
+        qos: 0
+        retain: false
+    - delay:
+        milliseconds: 100

@@ -38,6 +38,19 @@ data:
 
 Install/select a working Android TTS engine and voice, and check media volume. Some voices use a network service; downloaded local voices are preferable for offline TTS.
 
+To adjust only native kiosk speech, use `set_tts_volume` (0–100), for example:
+
+```yaml
+action: mqtt.publish
+data:
+  topic: kiosk/hallway/command
+  payload: '{"command":"set_tts_volume","data":{"volume":50}}'
+  qos: 0
+  retain: false
+```
+
+The independent TTS gain is stored across restarts, applies to new utterances submitted to the engine, and leaves Android media/system volume unchanged. Set it back to 100 for the original speech output level.
+
 ```yaml
 action: mqtt.publish
 data:
@@ -50,7 +63,7 @@ data:
 For navigate, create two views within one HA dashboard, with paths home and cameras. Load one in the kiosk, then send navigate with ./cameras. The active page must be HA, the target must exist, and navigation must pass URL blocking checks. For other dashboards/websites use go_to_url.
 
 ## 5. Optional Home Assistant discovery
-MQTT → Home Assistant → Enable Discovery. Set device name and use default discovery prefix homeassistant and status topic homeassistant/status unless customised. Reconnect and find the device under Settings → Devices & services → MQTT. Upstream discovery exposes original controls and status; use the supplied YAML for added commands.
+MQTT → Home Assistant → Enable Discovery. Set device name and use default discovery prefix homeassistant and status topic homeassistant/status unless customised. Reconnect and find the device under Settings → Devices & services → MQTT. Discovery exposes the original controls and status, the added Speak and Navigate dashboard view text controls, and a separate **TTS volume** percentage slider. This is distinct from Media volume.
 
 ## 6. Scripts, automations and security
 Merge selected entries from [scripts.yaml](../examples/scripts.yaml) into your existing scripts.yaml and reload scripts. Merge optional [automations.yaml](../examples/automations.yaml) or paste one into the automation UI without the initial list dash. Replace every example entity ID, topic, URL and view path. See [all commands](commands.md).
@@ -60,7 +73,7 @@ Use broker ACLs so only authorised clients can publish commands/settings. Never 
 ## Troubleshooting
 - Connection: verify host, port, TLS, password, network access and broker/kiosk MQTT debug logs.
 - No response: confirm exact topic and JSON fields; check command restrictions and that HA and kiosk use the same broker.
-- Silent TTS: check installed engine, language/voice and media volume.
+- Silent TTS: check installed engine, language/voice, Android media volume and the independent TTS volume (0 is silent). Use the MQTT TTS volume command or discovered slider to restore 100%.
 - Wake: enable foreground service; Android background policy can still prevent operation.
 - Navigation: use an active HA dashboard with valid sibling path; try go_to_url for a different dashboard.
 - Repeated messages: retain false, remove stale retained commands, check automation triggers; QoS 1 can duplicate and QoS 0 can lose messages.

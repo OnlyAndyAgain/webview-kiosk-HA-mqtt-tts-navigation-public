@@ -18,6 +18,9 @@ DISCOVERY = Path("app/src/main/java/uk/nktnet/webviewkiosk/config/mqtt/HomeAssis
 CATALOG_TEST = Path("app/src/test/java/uk/nktnet/webviewkiosk/config/mqtt/HomeAssistantCatalogTest.kt")
 
 DISCOVERY_TEST = Path("app/src/test/java/uk/nktnet/webviewkiosk/config/mqtt/HomeAssistantDiscoveryTest.kt")
+STATUS = Path("app/src/main/java/uk/nktnet/webviewkiosk/utils/getStatus.kt")
+MQTT = Path("app/src/main/java/uk/nktnet/webviewkiosk/managers/MqttManager.kt")
+HA_SESSION = Path("app/src/main/java/uk/nktnet/webviewkiosk/managers/HomeAssistantMqttSession.kt")
 
 MODEL_ADDITION = '''@Serializable
 @SerialName("speak")
@@ -34,6 +37,24 @@ data class InboundSpeakCommand(
     data class SpeakData(val text: String, val queue: Boolean = false)
 
     override fun toString() = "speak"
+}
+
+'''
+
+VOLUME_MODEL_ADDITION = '''@Serializable
+@SerialName("set_tts_volume")
+data class InboundSetTtsVolumeCommand(
+    override val messageId: String? = null,
+    override val targetInstances: Set<String>? = null,
+    override val targetUsernames: Set<String>? = null,
+    override val interact: Boolean = false,
+    override val wakeScreen: Boolean = false,
+    val data: VolumeData,
+) : InboundCommandMessage {
+    /** Native TTS gain, from 0 to 100 percent, independent of media volume. */
+    @Serializable data class VolumeData(val volume: Int)
+
+    override fun toString() = "set_tts_volume"
 }
 
 '''
@@ -137,12 +158,34 @@ NAV_SCREEN_ADDITION = '''                    is InboundNavigateCommand -> {
 TTS_MANAGER = '''package uk.nktnet.webviewkiosk.managers
 
 import android.content.Context
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.util.Log
 import java.util.ArrayDeque
 import java.util.UUID
+
+/** Private per-utterance gain; never changes an Android audio stream. */
+object NativeTtsVolume {
+    private const val PREFS = "native_tts"
+    private const val KEY = "volume_percentage"
+
+    private fun preferences(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    fun get(context: Context): Int =
+        preferences(context).getInt(KEY, 100).coerceIn(0, 100)
+
+    fun set(context: Context, volume: Int) {
+        preferences(context).edit().putInt(KEY, volume.coerceIn(0, 100)).apply()
+    }
+
+    fun speechParameters(context: Context) = Bundle().apply {
+        putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, get(context) / 100f)
+    }
+}
 
 /**
  * Synthesizes incoming MQTT text using the device's installed Android TTS engine.
@@ -155,6 +198,7 @@ object NativeTtsManager {
     private val pending = ArrayDeque<Pair<String, Boolean>>()
     private var engine: TextToSpeech? = null
     private var ready = false
+    private lateinit var appContext: Context
 
     fun speak(context: Context, text: String, queue: Boolean = false) {
         val message = text.trim()
@@ -163,12 +207,13 @@ object NativeTtsManager {
             return
         }
         main.post {
+            appContext = context.applicationContext
             if (ready) {
                 speakNow(message, queue)
             } else {
                 if (pending.size >= MAX_PENDING) pending.removeFirst()
                 pending.addLast(message to queue)
-                if (engine == null) initialize(context.applicationContext)
+                if (engine == null) initialize(appContext)
             }
         }
     }
@@ -178,6 +223,18 @@ object NativeTtsManager {
         engine = TextToSpeech(context) { status ->
             main.post {
                 if (status == TextToSpeech.SUCCESS && engine != null) {
+                    engine?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) {
+                            Log.d(TAG, "TTS utterance started")
+                        }
+                        override fun onDone(utteranceId: String?) {
+                            Log.d(TAG, "TTS utterance completed")
+                        }
+                        @Suppress("DEPRECATION")
+                        override fun onError(utteranceId: String?) {
+                            Log.e(TAG, "TTS utterance failed")
+                        }
+                    })
                     ready = true
                     while (pending.isNotEmpty()) {
                         val (text, queue) = pending.removeFirst()
@@ -197,7 +254,12 @@ object NativeTtsManager {
     private fun speakNow(text: String, queue: Boolean) {
         val tts = engine ?: return
         val mode = if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-        val result = tts.speak(text, mode, null, UUID.randomUUID().toString())
+        val params = NativeTtsVolume.speechParameters(appContext)
+        Log.d(TAG, "TTS utterance gain: ${params.getFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME)}")
+        val result = tts.speak(
+            text, mode, params,
+            UUID.randomUUID().toString()
+        )
         if (result == TextToSpeech.ERROR) Log.e(TAG, "TTS speak() failed")
     }
 }
@@ -210,7 +272,7 @@ def replace_once(source: str, marker: str, replacement: str, path: Path) -> str:
     return source.replace(marker, replacement, 1)
 
 def patch(root: Path, check_only: bool) -> None:
-    paths = (MODEL, HANDLER, GRADLE, SCREEN, DISCOVERY, CATALOG_TEST, DISCOVERY_TEST)
+    paths = (MODEL, HANDLER, GRADLE, SCREEN, DISCOVERY, CATALOG_TEST, DISCOVERY_TEST, STATUS, MQTT, HA_SESSION)
     for path in paths:
         if not (root / path).is_file():
             raise FileNotFoundError(root / path)
@@ -222,13 +284,14 @@ def patch(root: Path, check_only: bool) -> None:
     dst[MODEL] = replace_once(
         src[MODEL],
         '@Serializable\n@SerialName("set_volume")',
-        MODEL_ADDITION + '@Serializable\n@SerialName("set_volume")',
+        MODEL_ADDITION + VOLUME_MODEL_ADDITION + '@Serializable\n@SerialName("set_volume")',
         MODEL,
     )
     dst[HANDLER] = replace_once(
         src[HANDLER],
         'import uk.nktnet.webviewkiosk.config.remote.inbound.InboundSetVolumeCommand',
         'import uk.nktnet.webviewkiosk.config.remote.inbound.InboundSpeakCommand\n'
+        'import uk.nktnet.webviewkiosk.config.remote.inbound.InboundSetTtsVolumeCommand\n'
         'import uk.nktnet.webviewkiosk.config.remote.inbound.InboundSetVolumeCommand',
         HANDLER,
     )
@@ -236,7 +299,8 @@ def patch(root: Path, check_only: bool) -> None:
         dst[HANDLER],
         'import uk.nktnet.webviewkiosk.managers.MqttManager',
         'import uk.nktnet.webviewkiosk.managers.MqttManager\n'
-        'import uk.nktnet.webviewkiosk.managers.NativeTtsManager',
+        'import uk.nktnet.webviewkiosk.managers.NativeTtsManager\n'
+        'import uk.nktnet.webviewkiosk.managers.NativeTtsVolume',
         HANDLER,
     )
     dst[HANDLER] = replace_once(
@@ -246,6 +310,10 @@ def patch(root: Path, check_only: bool) -> None:
                 NativeTtsManager.speak(
                     context.applicationContext, command.data.text, command.data.queue
                 )
+            }
+            is InboundSetTtsVolumeCommand -> {
+                NativeTtsVolume.set(context, command.data.volume)
+                MqttManager.refreshHomeAssistantTtsVolume()
             }
             is InboundSetVolumeCommand -> {''',
         HANDLER,
@@ -278,32 +346,176 @@ def patch(root: Path, check_only: bool) -> None:
         GRADLE,
     )
 
-    # Register the two new wire commands in Home Assistant MQTT discovery.
+    # Expose the independent speech level in status responses and HA state.
+    dst[STATUS] = replace_once(
+        src[STATUS],
+        "import uk.nktnet.webviewkiosk.states.UserInteractionStateSingleton",
+        "import uk.nktnet.webviewkiosk.states.UserInteractionStateSingleton\n"
+        "import uk.nktnet.webviewkiosk.managers.NativeTtsVolume",
+        STATUS,
+    )
+    dst[STATUS] = replace_once(
+        dst[STATUS],
+        "    val mediaVolumePercentage: Int,\n",
+        "    val mediaVolumePercentage: Int,\n"
+        "    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)\n"
+        "    @kotlinx.serialization.EncodeDefault\n"
+        "    val ttsVolumePercentage: Int = 100,\n",
+        STATUS,
+    )
+    dst[STATUS] = replace_once(
+        dst[STATUS],
+        "        mediaVolumePercentage = getMediaVolumePercentage(context),\n",
+        "        mediaVolumePercentage = getMediaVolumePercentage(context),\n"
+        "        ttsVolumePercentage = NativeTtsVolume.get(context),\n",
+        STATUS,
+    )
+    dst[MQTT] = replace_once(
+        src[MQTT],
+        "    fun publishVolumeChangedEvent(mediaVolumePercentage: Int) {",
+        "    fun refreshHomeAssistantTtsVolume() {\n"
+        "        homeAssistantSession?.refreshTtsVolumeState()\n"
+        "    }\n\n"
+        "    fun publishVolumeChangedEvent(mediaVolumePercentage: Int) {",
+        MQTT,
+    )
+    dst[HA_SESSION] = replace_once(
+        src[HA_SESSION],
+        "    private fun refreshState() {",
+        "    fun refreshTtsVolumeState() {\n"
+        "        if (discovery == null || !isActive()) return\n"
+        "        scope.launch(Dispatchers.Main) { refreshState() }\n"
+        "    }\n\n"
+        "    private fun refreshState() {",
+        HA_SESSION,
+    )
+
+    # Register the two text controls and independent TTS slider in HA discovery.
     dst[DISCOVERY] = replace_once(
         src[DISCOVERY],
         "                Triple(\"go_to_url\", \"Go to URL\", \"url\"),\n",
         "                Triple(\"go_to_url\", \"Go to URL\", \"url\"),\n                Triple(\"speak\", \"Speak\", \"text\"),\n                Triple(\"navigate\", \"Navigate dashboard view\", \"path\"),\n",
         DISCOVERY,
     )
-    # Preserve complete catalogue coverage and verify both new command templates.
+    dst[DISCOVERY] = replace_once(
+        dst[DISCOVERY],
+        "                commandComponents().forEach { (key, value) -> put(key, value) }",
+        r'''                put(
+                    "tts_volume",
+                    component("number", "tts_volume", "TTS volume") {
+                        put("command_topic", commandTopic)
+                        put(
+                            "command_template",
+                            "{{ {\"command\":\"set_tts_volume\",\"targetInstances\":$target,\"data\":{\"volume\":value | int}} | tojson }}",
+                        )
+                        put("state_topic", stateTopic)
+                        put("value_template", "{{ value_json.ttsVolumePercentage }}")
+                        put("min", 0)
+                        put("max", 100)
+                        put("step", 1)
+                        put("mode", "slider")
+                        put("unit_of_measurement", "%")
+                        put("retain", false)
+                    },
+                )
+                commandComponents().forEach { (key, value) -> put(key, value) }''',
+        DISCOVERY,
+    )
+    # Preserve complete catalogue coverage and verify the new command templates.
     dst[CATALOG_TEST] = replace_once(
         src[CATALOG_TEST],
         "        assertEquals(18, commandNames.size)\n",
-        "        assertEquals(20, commandNames.size)\n        for ((command, field) in listOf(\"speak\" to \"text\", \"navigate\" to \"path\")) {\n            val entity = components.getValue(command).jsonObject\n            assertEquals(\"text\", entity.getValue(\"platform\").jsonPrimitive.content)\n            assertEquals(discovery.commandTopic, entity.getValue(\"command_topic\").jsonPrimitive.content)\n            assertEquals(\"false\", entity.getValue(\"retain\").jsonPrimitive.content)\n            assertEquals(\n                \"{{ {\\\"command\\\":\\\"$command\\\",\\\"targetInstances\\\":[\\\"instance-a\\\"],\\\"data\\\":{\\\"$field\\\":value}} | tojson }}\",\n                entity.getValue(\"command_template\").jsonPrimitive.content,\n            )\n        }\n",
+        "        assertEquals(21, commandNames.size)\n        for ((command, field) in listOf(\"speak\" to \"text\", \"navigate\" to \"path\")) {\n            val entity = components.getValue(command).jsonObject\n            assertEquals(\"text\", entity.getValue(\"platform\").jsonPrimitive.content)\n            assertEquals(discovery.commandTopic, entity.getValue(\"command_topic\").jsonPrimitive.content)\n            assertEquals(\"false\", entity.getValue(\"retain\").jsonPrimitive.content)\n            assertEquals(\n                \"{{ {\\\"command\\\":\\\"$command\\\",\\\"targetInstances\\\":[\\\"instance-a\\\"],\\\"data\\\":{\\\"$field\\\":value}} | tojson }}\",\n                entity.getValue(\"command_template\").jsonPrimitive.content,\n            )\n        }\n",
         CATALOG_TEST,
     )
 
-    # Two additional discovery entities must retain unique IDs and safe envelopes.
+    dst[CATALOG_TEST] = replace_once(
+        dst[CATALOG_TEST],
+        '                        "set_volume" -> "media_volume"\n',
+        '                        "set_volume" -> "media_volume"\n'
+        '                        "set_tts_volume" -> "tts_volume"\n',
+        CATALOG_TEST,
+    )
+    dst[CATALOG_TEST] = replace_once(
+        dst[CATALOG_TEST],
+        "    private fun variants(descriptor: SerialDescriptor): Set<String> {",
+        r'''    @Test
+    fun nativeTtsVolumePersistsAndOnlyChangesUtteranceGain() {
+        val volume = uk.nktnet.webviewkiosk.managers.NativeTtsVolume
+        val prefs = context.getSharedPreferences("native_tts", android.content.Context.MODE_PRIVATE)
+        val audio = context.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        val mediaBefore = audio.getStreamVolume(stream)
+        val key = android.speech.tts.TextToSpeech.Engine.KEY_PARAM_VOLUME
+        prefs.edit().clear().commit()
+        try {
+            assertEquals(100, volume.get(context))
+            assertEquals(1f, volume.speechParameters(context).getFloat(key), 0f)
+            volume.set(context, 40)
+            assertEquals(40, prefs.getInt("volume_percentage", -1))
+            assertEquals(0.4f, volume.speechParameters(context).getFloat(key), 0f)
+            volume.set(context, -1)
+            assertEquals(0f, volume.speechParameters(context).getFloat(key), 0f)
+            volume.set(context, 101)
+            assertEquals(1f, volume.speechParameters(context).getFloat(key), 0f)
+            assertEquals(mediaBefore, audio.getStreamVolume(stream))
+        } finally {
+            prefs.edit().clear().commit()
+        }
+    }
+
+    private fun variants(descriptor: SerialDescriptor): Set<String> {''',
+        CATALOG_TEST,
+    )
+
+    # Three additional discovery entities must retain unique IDs and safe envelopes.
     dst[DISCOVERY_TEST] = replace_once(
         src[DISCOVERY_TEST],
         "        assertEquals(38, components.size)\n",
-        "        assertEquals(40, components.size)\n",
+        "        assertEquals(41, components.size)\n",
         DISCOVERY_TEST,
     )
     dst[DISCOVERY_TEST] = replace_once(
         dst[DISCOVERY_TEST],
         "                Triple(\"notification_message\", \"notify\", \"contentText\"),\n",
         "                Triple(\"notification_message\", \"notify\", \"contentText\"),\n                Triple(\"speak\", \"speak\", \"text\"),\n                Triple(\"navigate\", \"navigate\", \"path\"),\n",
+        DISCOVERY_TEST,
+    )
+
+    dst[DISCOVERY_TEST] = replace_once(
+        dst[DISCOVERY_TEST],
+        "    @Test\n    fun commandsUseTheExistingWireFormatAndTargetOnlyThisInstance() {",
+        r'''    @Test
+    fun ttsVolumeHasAnIndependentSliderAndCommand() {
+        val entity =
+            discovery.payload("", "", "", "1")["components"]!!.jsonObject
+                .getValue("tts_volume").jsonObject
+        assertEquals("number", entity.getValue("platform").jsonPrimitive.content)
+        assertEquals("0", entity.getValue("min").jsonPrimitive.content)
+        assertEquals("100", entity.getValue("max").jsonPrimitive.content)
+        assertEquals("1", entity.getValue("step").jsonPrimitive.content)
+        assertEquals("slider", entity.getValue("mode").jsonPrimitive.content)
+        assertEquals("false", entity.getValue("retain").jsonPrimitive.content)
+        assertEquals(discovery.commandTopic, entity.getValue("command_topic").jsonPrimitive.content)
+        assertEquals(discovery.stateTopic, entity.getValue("state_topic").jsonPrimitive.content)
+        assertEquals("{{ value_json.ttsVolumePercentage }}", entity.getValue("value_template").jsonPrimitive.content)
+        val template = entity.getValue("command_template").jsonPrimitive.content
+        assertEquals(
+            "{{ {\"command\":\"set_tts_volume\",\"targetInstances\":[\"instance-a\"],\"data\":{\"volume\":value | int}} | tojson }}",
+            template,
+        )
+        val rendered = template.removePrefix("{{ ").removeSuffix(" | tojson }}")
+            .replace("value | int", "40")
+        val command = InboundCommandJsonParser.decodeFromString<InboundCommandMessage>(rendered)
+        assertTrue(command is uk.nktnet.webviewkiosk.config.remote.inbound.InboundSetTtsVolumeCommand)
+        assertEquals(40, (command as uk.nktnet.webviewkiosk.config.remote.inbound.InboundSetTtsVolumeCommand).data.volume)
+        assertEquals(setOf("instance-a"), command.targetInstances)
+        assertFalse(command.interact)
+        assertFalse(command.wakeScreen)
+    }
+
+    @Test
+    fun commandsUseTheExistingWireFormatAndTargetOnlyThisInstance() {''',
         DISCOVERY_TEST,
     )
 

@@ -56,3 +56,17 @@
         qos: 0
         retain: false
   mode: restart
+
+# Optional: uses the kiosk_say_at_volume script from examples/scripts.yaml.
+- id: kiosk_quiet_motion_example
+  alias: 'Kiosk - Announce motion at 50% TTS volume'
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.example_motion
+      to: "on"
+  actions:
+    - action: script.kiosk_say_at_volume
+      data:
+        message: Motion detected
+        volume: 50
+  mode: single
