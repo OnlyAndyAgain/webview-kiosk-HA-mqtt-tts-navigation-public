@@ -24,6 +24,12 @@ In the kiosk, Settings → MQTT: enable MQTT. Under Connection:
 
 Use an address reachable from Android, not internal HA app hostname core-mosquitto. Under MQTT → Topics → Command, set Topic Name to kiosk/hallway/command (upstream default wk/command). QoS 0; Retain Handling Do Not Send (2). Reconnect. Each device should have distinct command topics and client IDs. Isolate request/settings topics too, or disable unnecessary subscriptions using the upstream restrictions. Enable MQTT → Use Foreground Service for wake/background reception. Grant notification permission when requested. If reception stops, check Android battery optimisation and manufacturer restrictions. Wake does not bypass secure screen lock; battery use may increase.
 
+### Background reliability and reboot
+
+Keep **Automatic Reconnect** and **Use Foreground Service** enabled to use the recovery features. A network-availability callback releases an in-progress MQTT retry delay; three consecutive disconnect/failure cycles cause the client to be reconstructed, with a successful connection resetting the counter. The service starts after normal Android reboot when MQTT and the foreground service are enabled, without launching the browser or turning on the display. No additional continuous CPU wake lock or periodic health poll is added.
+
+Disabling automatic reconnect or explicitly disconnecting prevents pending automatic retries. Android may prevent startup after a force-stop or under manufacturer battery/background restrictions. Verify with a screen-off network interruption, broker restart and normal device reboot; consult the MQTT debug log.
+
 ## 4. Test commands
 In HA Developer tools → Actions, choose MQTT: Publish and switch to YAML mode. Paste:
 

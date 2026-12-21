@@ -21,6 +21,11 @@ DISCOVERY_TEST = Path("app/src/test/java/uk/nktnet/webviewkiosk/config/mqtt/Home
 STATUS = Path("app/src/main/java/uk/nktnet/webviewkiosk/utils/getStatus.kt")
 MQTT = Path("app/src/main/java/uk/nktnet/webviewkiosk/managers/MqttManager.kt")
 HA_SESSION = Path("app/src/main/java/uk/nktnet/webviewkiosk/managers/HomeAssistantMqttSession.kt")
+MQTT_SERVICE = Path("app/src/main/java/uk/nktnet/webviewkiosk/services/MqttForegroundService.kt")
+MANIFEST = Path("app/src/main/AndroidManifest.xml")
+BOOT_RECEIVER = Path("app/src/main/java/uk/nktnet/webviewkiosk/services/MqttBootReceiver.kt")
+RECOVERY_ATTEMPTS = Path("app/src/main/java/uk/nktnet/webviewkiosk/managers/MqttRecoveryAttempts.kt")
+RECOVERY_TEST = Path("app/src/test/java/uk/nktnet/webviewkiosk/managers/MqttRecoveryAttemptsTest.kt")
 
 MODEL_ADDITION = '''@Serializable
 @SerialName("speak")
@@ -272,10 +277,13 @@ def replace_once(source: str, marker: str, replacement: str, path: Path) -> str:
     return source.replace(marker, replacement, 1)
 
 def patch(root: Path, check_only: bool) -> None:
-    paths = (MODEL, HANDLER, GRADLE, SCREEN, DISCOVERY, CATALOG_TEST, DISCOVERY_TEST, STATUS, MQTT, HA_SESSION)
+    paths = (MODEL, HANDLER, GRADLE, SCREEN, DISCOVERY, CATALOG_TEST, DISCOVERY_TEST, STATUS, MQTT, HA_SESSION, MQTT_SERVICE, MANIFEST)
     for path in paths:
         if not (root / path).is_file():
             raise FileNotFoundError(root / path)
+    for path in (BOOT_RECEIVER, RECOVERY_ATTEMPTS, RECOVERY_TEST):
+        if (root / path).exists():
+            raise ValueError(f"{path}: recovery source already exists; refusing to double-patch")
     if (root / MANAGER).exists():
         raise ValueError("TTS manager already exists; refusing to double-patch")
 
@@ -519,11 +527,107 @@ def patch(root: Path, check_only: bool) -> None:
         DISCOVERY_TEST,
     )
 
+    # Recover MQTT without adding another foreground service or wake lock.
+    dst[MQTT] = replace_once(dst[MQTT],
+        "import java.util.concurrent.atomic.AtomicLong\n",
+        "import java.util.concurrent.atomic.AtomicLong\nimport java.util.concurrent.atomic.AtomicReference\n",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "    private var disconnectRequestId = 0L\n",
+        "    @Volatile private var disconnectRequestId = 0L\n    private val reconnectWake = AtomicReference<Pair<Mqtt5AsyncClient, CompletableFuture<Void>>?>(null)\n    private var initialSubscribedClient: Mqtt5AsyncClient? = null\n",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "            pendingCancelConnect.set(false)\n            reconnectCancellation = CompletableFuture()",
+        "            pendingCancelConnect.set(false)\n            reconnectWake.set(null)\n            initialSubscribedClient = null\n            reconnectCancellation = CompletableFuture()",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "        val stopReconnect = reconnectCancellation\n",
+        "        val stopReconnect = reconnectCancellation\n        val recoveryAttempts = MqttRecoveryAttempts()\n",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "                // HiveMQ automatically restores registered subscriptions on\n",
+        "                val recoveringBeforeInitialSubscribe = recoveryAttempts.hasFailures()\n                recoveryAttempts.connected()\n                // HiveMQ automatically restores registered subscriptions on\n",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "                        .also { it.start() }\n                addDebugLog(",
+        "                        .also { it.start() }\n                // A first connection that failed has no subscriptions for HiveMQ\n                // to restore. Register them once on the recovered connection.\n                if (recoveringBeforeInitialSubscribe) {\n                    ensureInitialSubscriptions(c)\n                }\n                addDebugLog(",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "                    val reconnectDelay = CompletableFuture<Void>()\n",
+        "                    val rebuild = recoveryAttempts.failed() && UserSettings(context).mqttUseForegroundService\n                    val requestId = disconnectRequestId\n                    val reconnectDelay = CompletableFuture<Void>()\n                    val wake = builtClient to reconnectDelay\n                    reconnectWake.set(wake)\n",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "                    reconnectReady.whenComplete { _, _ -> delayJob.cancel() }\n",
+        "                    reconnectReady.whenComplete { _, _ ->\n                        reconnectWake.compareAndSet(wake, null)\n                        delayJob.cancel()\n                    }\n",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "                                !config.enabled ||\n                                !UserSettings(context).mqttEnabled\n                        ) {\n                            disconnectedContext.reconnector.reconnect(false)\n                        }\n                    }\n                }\n",
+        "                                !config.enabled ||\n                                !UserSettings(context).mqttEnabled ||\n                                !UserSettings(context).mqttAutomaticReconnect ||\n                                requestId != disconnectRequestId\n                        ) {\n                            disconnectedContext.reconnector.reconnect(false)\n                        } else if (rebuild && UserSettings(context).mqttUseForegroundService) {\n                            // Retire the old HiveMQ reconnect loop before replacing it.\n                            disconnectedContext.reconnector.reconnect(false)\n                            rebuildAfterFailures(context, builtClient, requestId)\n                        }\n                    }\n                }\n",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "                { subscribeToTopics(c) },",
+        "                { ensureInitialSubscriptions(c) },",
+        MQTT,
+    )
+    dst[MQTT] = replace_once(dst[MQTT],
+        "    private fun connectClient(\n",
+        "    /** Release the existing reconnect delay, without creating a competing connection. */\n    @SuppressLint(\"NewApi\")\n    fun onNetworkAvailable() {\n        val wake = reconnectWake.get() ?: return\n        if (wake.first === client && !pendingCancelConnect.get() && pendingDisconnect == null) {\n            wake.second.complete(null)\n        }\n    }\n\n    private fun rebuildAfterFailures(context: Context, old: Mqtt5AsyncClient, requestId: Long) {\n        scope.launch {\n            // The HiveMQ event loop changes to DISCONNECTED after its callback returns.\n            // Wait only on this failure path, never poll a healthy connection.\n            repeat(100) {\n                synchronized(this@MqttManager) {\n                    val settings = UserSettings(context)\n                    if (client !== old || requestId != disconnectRequestId ||\n                        pendingCancelConnect.get() || pendingDisconnect != null ||\n                        !settings.mqttEnabled || !settings.mqttAutomaticReconnect ||\n                        !settings.mqttUseForegroundService\n                    ) return@launch\n                    if (old.state == MqttClientState.DISCONNECTED) {\n                        addDebugLog(\"recovery\", \"Rebuilding MQTT client after repeated failures\")\n                        connect(context.applicationContext)\n                        return@launch\n                    }\n                }\n                delay(50.milliseconds)\n            }\n            addDebugLog(\"recovery\", \"Retired MQTT client did not reach DISCONNECTED\")\n        }\n    }\n\n    private fun ensureInitialSubscriptions(c: Mqtt5AsyncClient) {\n        synchronized(this) {\n            if (getReadyClient() !== c || initialSubscribedClient === c) return\n            initialSubscribedClient = c\n        }\n        try {\n            subscribeToTopics(c)\n        } catch (e: Exception) {\n            synchronized(this) {\n                if (initialSubscribedClient === c) initialSubscribedClient = null\n            }\n            throw e\n        }\n    }\n\n    private fun connectClient(\n",
+        MQTT,
+    )
+    dst[MQTT_SERVICE] = replace_once(dst[MQTT_SERVICE],
+        "import android.os.Build\n",
+        "import android.net.ConnectivityManager\nimport android.net.Network\nimport android.net.NetworkCapabilities\nimport android.net.NetworkRequest\nimport android.os.Build\n",
+        MQTT_SERVICE,
+    )
+    dst[MQTT_SERVICE] = replace_once(dst[MQTT_SERVICE],
+        "    private lateinit var wakeLock: PowerManager.WakeLock\n",
+        "    private lateinit var wakeLock: PowerManager.WakeLock\n    private var networkCallback: ConnectivityManager.NetworkCallback? = null\n",
+        MQTT_SERVICE,
+    )
+    dst[MQTT_SERVICE] = replace_once(dst[MQTT_SERVICE],
+        "        messageHost.set(this)\n",
+        "        messageHost.set(this)\n        registerNetworkRecovery()\n",
+        MQTT_SERVICE,
+    )
+    dst[MQTT_SERVICE] = replace_once(dst[MQTT_SERVICE],
+        "    private fun canHandleRemoteMessages(): Boolean {",
+        "    private fun registerNetworkRecovery() {\n        if (networkCallback != null) return\n        val connectivity = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager\n        val callback = object : ConnectivityManager.NetworkCallback() {\n            override fun onAvailable(network: Network) {\n                if (canHandleRemoteMessages()) MqttManager.onNetworkAvailable()\n            }\n        }\n        try {\n            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {\n                connectivity.registerDefaultNetworkCallback(callback)\n            } else {\n                connectivity.registerNetworkCallback(\n                    NetworkRequest.Builder()\n                        .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)\n                        .build(),\n                    callback,\n                )\n            }\n            networkCallback = callback\n        } catch (e: RuntimeException) {\n            Log.w(javaClass.simpleName, \"Could not register MQTT network recovery\", e)\n        }\n    }\n\n    private fun canHandleRemoteMessages(): Boolean {",
+        MQTT_SERVICE,
+    )
+    dst[MQTT_SERVICE] = replace_once(dst[MQTT_SERVICE],
+        "        isServiceActive = false\n        // A late cleanup",
+        "        isServiceActive = false\n        networkCallback?.let { callback ->\n            try {\n                (getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager)\n                    .unregisterNetworkCallback(callback)\n            } catch (e: RuntimeException) {\n                Log.w(javaClass.simpleName, \"Could not unregister MQTT network recovery\", e)\n            }\n        }\n        networkCallback = null\n        // A late cleanup",
+        MQTT_SERVICE,
+    )
+    dst[MANIFEST] = replace_once(dst[MANIFEST],
+        "    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />",
+        "    <uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\" />\n    <uses-permission android:name=\"android.permission.RECEIVE_BOOT_COMPLETED\" />",
+        MANIFEST,
+    )
+    dst[MANIFEST] = replace_once(dst[MANIFEST],
+        "        <service\n            android:name=\".services.MqttForegroundService\"",
+        "        <receiver\n            android:name=\".services.MqttBootReceiver\"\n            android:exported=\"false\">\n            <intent-filter>\n                <action android:name=\"android.intent.action.BOOT_COMPLETED\" />\n            </intent-filter>\n        </receiver>\n\n        <service\n            android:name=\".services.MqttForegroundService\"",
+        MANIFEST,
+    )
+    dst[BOOT_RECEIVER] = "package uk.nktnet.webviewkiosk.services\n\nimport android.content.BroadcastReceiver\nimport android.content.Context\nimport android.content.Intent\nimport android.util.Log\nimport androidx.core.content.ContextCompat\nimport uk.nktnet.webviewkiosk.config.UserSettings\n\n/** Restore only the opted-in MQTT service, never launch the kiosk UI. */\nclass MqttBootReceiver : BroadcastReceiver() {\n    override fun onReceive(context: Context, intent: Intent) {\n        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return\n        val settings = UserSettings(context)\n        if (!settings.mqttEnabled || !settings.mqttUseForegroundService) return\n        try {\n            ContextCompat.startForegroundService(\n                context,\n                Intent(context, MqttForegroundService::class.java),\n            )\n        } catch (e: RuntimeException) {\n            Log.w(\"MqttBootReceiver\", \"Android did not allow MQTT startup\", e)\n        }\n    }\n}\n"
+    dst[RECOVERY_ATTEMPTS] = "package uk.nktnet.webviewkiosk.managers\n\nimport java.util.concurrent.atomic.AtomicInteger\n\n/** Count consecutive disconnect/failure cycles for one HiveMQ client. */\ninternal class MqttRecoveryAttempts {\n    private val failures = AtomicInteger(0)\n    fun failed(): Boolean = failures.incrementAndGet() >= 3\n    fun connected() { failures.set(0) }\n    fun hasFailures(): Boolean = failures.get() != 0\n}\n"
+    dst[RECOVERY_TEST] = "package uk.nktnet.webviewkiosk.managers\n\nimport org.junit.Assert.assertFalse\nimport org.junit.Assert.assertTrue\nimport org.junit.Test\n\nclass MqttRecoveryAttemptsTest {\n    @Test fun rebuildOnlyAfterThreeConsecutiveFailures() {\n        val attempts = MqttRecoveryAttempts()\n        assertFalse(attempts.hasFailures())\n        assertFalse(attempts.failed())\n        assertTrue(attempts.hasFailures())\n        assertFalse(attempts.failed())\n        assertTrue(attempts.failed())\n        attempts.connected()\n        assertFalse(attempts.hasFailures())\n        assertFalse(attempts.failed())\n        attempts.connected()\n        assertFalse(attempts.failed())\n        assertFalse(attempts.failed())\n        assertTrue(attempts.failed())\n    }\n}\n"
+
     if check_only:
         print("All upstream source compatibility checks passed.")
         return
 
     for path, data in dst.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(data, encoding="utf-8")
     (root / MANAGER).parent.mkdir(parents=True, exist_ok=True)
     (root / MANAGER).write_text(TTS_MANAGER, encoding="utf-8")
